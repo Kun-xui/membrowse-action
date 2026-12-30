@@ -23,7 +23,8 @@ from ..analysis.symtab import symtab_symbols
 from ..analysis.sections import SectionAnalyzer
 from ..analysis.mapfile import MapFileResolver, OutputSectionFilter
 from ..analysis.alignment import SectionPadding, detect_alignment_padding
-from ..analysis.relocatable import is_relocatable, lay_out_sections
+from ..analysis.relocatable import (
+    is_relocatable, lay_out_padding, lay_out_sections)
 from ..linker.elf_info import ELFParser, Architecture
 
 logger = logging.getLogger(__name__)
@@ -107,8 +108,9 @@ class ELFAnalyzer:  # pylint: disable=too-many-instance-attributes
         try:
             self.elffile = ELFFile(self._elf_file_handle)
             relocatable = is_relocatable(self.elffile)
+            original_elffile = self.elffile
             if relocatable:
-                self.elffile = ELFFile(lay_out_sections(self.elffile))
+                self.elffile = ELFFile(lay_out_sections(original_elffile))
 
             # Cache for expensive string operations and file paths
             self._system_header_cache = {}
@@ -150,6 +152,9 @@ class ELFAnalyzer:  # pylint: disable=too-many-instance-attributes
                         "object files, as map file %s has no addresses for them",
                         self.elf_path, map_file_path)
                     padding = self._map_resolver.alignment_padding
+                    if padding:
+                        padding = lay_out_padding(
+                            padding, original_elffile, self.elffile)
                     self._map_resolver = MapFileResolver.null()
                     self._map_resolver.alignment_padding = padding
             else:

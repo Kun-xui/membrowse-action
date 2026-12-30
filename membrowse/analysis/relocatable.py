@@ -9,8 +9,11 @@ different sections would collide.
 """
 
 import io
+import logging
 import struct
-from typing import Dict
+from typing import Dict, List, Tuple
+
+logger = logging.getLogger(__name__)
 
 SHF_ALLOC = 0x2
 
@@ -74,3 +77,39 @@ def lay_out_sections(elffile) -> io.BytesIO:  # pylint: disable=too-many-locals
                     data, entry + st_value, value + addresses[index])
 
     return io.BytesIO(data)
+
+
+def lay_out_padding(padding: Dict[Tuple[str, int], int], original,
+                    laid_out) -> Dict[Tuple[str, int], int]:
+    """Move alignment padding read from a map file to the laid-out sections.
+
+    The map file has the addresses of the original file, where all sections
+    are usually at 0. Sections that share both name and address there also
+    share one padding total, which cannot be split between them: it is left
+    out, so that their full sizes are reported.
+
+    Args:
+        padding: (section name, original address) -> padding bytes.
+        original: The relocatable ELFFile as it was linked.
+        laid_out: The ELFFile made from it by :func:`lay_out_sections`.
+
+    Returns:
+        (Section name, laid-out address) -> padding bytes.
+    """
+    addresses: Dict[Tuple[str, int], List[int]] = {}
+    for before, after in zip(original.iter_sections(), laid_out.iter_sections()):
+        if before['sh_flags'] & SHF_ALLOC and before['sh_size']:
+            addresses.setdefault(
+                (before.name, before['sh_addr']), []).append(after['sh_addr'])
+
+    result = {}
+    for (name, address), size in padding.items():
+        candidates = addresses.get((name, address), [])
+        if len(candidates) == 1:
+            result[name, candidates[0]] = size
+        elif candidates:
+            logger.warning(
+                "--exclude-alignment: %d sections named %s share an address in "
+                "the map file; their alignment padding stays counted",
+                len(candidates), name)
+    return result

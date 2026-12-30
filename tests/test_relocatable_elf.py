@@ -21,6 +21,7 @@ from elftools.elf.elffile import ELFFile
 from membrowse.analysis.relocatable import lay_out_sections
 from membrowse.commands.report import (
     add_report_parser, generate_report, run_report, upload_report)
+from membrowse.core.generator import ReportGenerator
 
 MODULE_COUNT = 4
 
@@ -154,6 +155,47 @@ class TestRelocatableReport(unittest.TestCase):
             report = generate_report(module, map_file=map_file)
         self.assertIn('relocatable', '\n'.join(logs.output))
         self.assertEqual({s.get('object_file') or '' for s in report['symbols']}, {''})
+
+    def _exclude_alignment(self, script):
+        """Link with ``ld -r`` and a map; (name, size) of each section in use
+        once the alignment padding is excluded, and the logged warnings."""
+        paths = {ext: os.path.join(self.dir, f'padded.{ext}')
+                 for ext in ('s', 'o', 'ld', 'ko', 'map')}
+        with open(paths['s'], 'w', encoding='utf-8') as f:
+            f.write('.text\n.skip 12, 1\n.section .rodata,"a"\n.skip 1000, 1\n')
+        with open(paths['ld'], 'w', encoding='utf-8') as f:
+            f.write(script)
+        subprocess.run(['gcc', '-c', paths['s'], '-o', paths['o']],
+                       check=True, capture_output=True)
+        subprocess.run(['ld', '-r', '-T', paths['ld'], f"-Map={paths['map']}",
+                        paths['o'], '-o', paths['ko']],
+                       check=True, capture_output=True)
+        with self.assertLogs('membrowse', level='WARNING') as logs:
+            generator = ReportGenerator(
+                paths['ko'], map_file_path=paths['map'], exclude_alignment=True)
+        sections = generator.apply_alignment_exclusion(
+            generator.elf_analyzer.get_sections())
+        return ([(s.name, s.size) for s in sections
+                 if s.name in ('.text', '.rodata')], '\n'.join(logs.output))
+
+    def test_map_alignment_padding(self):
+        """Padding from the map is found although the sections were moved."""
+        # With and without an address of 0 for every section
+        for address in ('0', ''):
+            with self.subTest(address=address):
+                sizes, _ = self._exclude_alignment(
+                    f'SECTIONS {{ .text {address} : {{ *(.text) . = ALIGN(512); }}\n'
+                    f'.rodata {address} : {{ *(.rodata) . = ALIGN(512); }} }}\n')
+                self.assertEqual(sizes, [('.text', 12), ('.rodata', 1000)])
+
+    def test_map_alignment_padding_of_indistinct_sections(self):
+        """Sections with one name and address keep their padding, with a warning."""
+        sizes, warnings = self._exclude_alignment(
+            'SECTIONS { .text 0 : { *(.text) }\n'
+            '.text 0 : { BYTE(1) . = ALIGN(512); }\n'
+            '.rodata 0 : { *(.rodata) . = ALIGN(512); } }\n')
+        self.assertEqual(sizes, [('.text', 12), ('.text', 512), ('.rodata', 1000)])
+        self.assertIn('2 sections named .text', warnings)
 
     def test_lay_out_sections(self):
         """Sections do not overlap, are aligned, and symbols move along."""
