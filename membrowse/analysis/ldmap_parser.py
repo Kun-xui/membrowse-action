@@ -112,17 +112,21 @@ class _OutputSectionState:
     def __init__(self, section_filter: Optional[OutputSectionFilter]):
         self._filter = section_filter
         self._name: Optional[str] = None
+        self._address: Optional[int] = None
         # True right after a wrapped header, whose address comes next.
         self._expect_address = False
         self.skip = False
 
     @property
-    def name(self) -> Optional[str]:
-        """Name of the current output section, None before the first."""
-        return self._name
+    def key(self) -> Optional[Tuple[str, int]]:
+        """Identify a section once its header includes an address."""
+        if self._name is None or self._address is None:
+            return None
+        return self._name, self._address
 
     def _enter(self, name: str, address: Optional[int]) -> None:
         self._name = name
+        self._address = address
         self.skip = (self._filter is not None
                      and self._filter.skip(name, address))
 
@@ -254,7 +258,7 @@ class MapFileParser:  # pylint: disable=too-few-public-methods
         return sorted(entry for entry, _ in by_start.values())
 
     @staticmethod
-    def alignment_fill(content: str) -> Dict[str, int]:
+    def alignment_fill(content: str) -> Dict[Tuple[str, int], int]:
         """Sum the padding produced by explicit ``. = ALIGN (...)``
         statements, per output section.
 
@@ -277,16 +281,17 @@ class MapFileParser:  # pylint: disable=too-few-public-methods
             content: Full text content of a GNU LD map file.
 
         Returns:
-            Output section name -> padding bytes, for sections with any.
+            (Output section name, VMA) -> padding bytes, for sections with any.
         """
-        padding: Dict[str, int] = {}
+        padding: Dict[Tuple[str, int], int] = {}
         output = _OutputSectionState(None)
         after_align = False
         trailing = 0
 
         def commit() -> None:
-            if trailing and output.name:
-                padding[output.name] = padding.get(output.name, 0) + trailing
+            key = output.key
+            if trailing and key is not None:
+                padding[key] = padding.get(key, 0) + trailing
 
         for line in content.splitlines():
             if not line.strip():

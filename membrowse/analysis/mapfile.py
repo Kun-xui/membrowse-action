@@ -20,7 +20,7 @@ from .ldmap_parser import MapFileParser
 from .iarmap_parser import IARMapFileParser
 from .lldmap_parser import LLDMapFileParser
 from .mapfilter import OutputSectionFilter
-from .alignment import map_alignment_padding
+from .alignment import SectionPadding, map_alignment_padding
 
 logger = logging.getLogger(__name__)
 
@@ -88,9 +88,9 @@ class MapFileResolver:
         self._ranges = ranges
         self._range_starts = (
             [r[0] for r in ranges] if ranges else None)
-        # Section name -> explicit ALIGN padding, read by from_file when
+        # (Section name, VMA) -> explicit ALIGN padding, read by from_file when
         # asked to; None when not asked or the format is not recognized.
-        self.alignment_padding: Optional[Dict[str, int]] = None
+        self.alignment_padding: Optional[SectionPadding] = None
 
     @classmethod
     def from_file(cls, map_path: str,

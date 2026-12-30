@@ -123,7 +123,7 @@ class LLDMapFileParser:  # pylint: disable=too-few-public-methods
         return ranges
 
     @staticmethod
-    def alignment_fill(content: str) -> Dict[str, int]:
+    def alignment_fill(content: str) -> Dict[Tuple[str, int], int]:
         """Sum the padding produced by explicit ``. = ALIGN (...)``
         statements, per output section.
 
@@ -145,10 +145,10 @@ class LLDMapFileParser:  # pylint: disable=too-few-public-methods
             content: Full text content of an ld.lld map file.
 
         Returns:
-            Output section name -> padding bytes, for sections with any.
+            (Output section name, VMA) -> padding bytes, for sections with any.
         """
-        padding: Dict[str, int] = {}
-        section: Optional[str] = None
+        padding: Dict[Tuple[str, int], int] = {}
+        section: Optional[Tuple[str, int]] = None
         trailing = 0
         # Indent of input-section rows; symbol rows are indented further.
         input_depth: Optional[int] = None
@@ -168,8 +168,8 @@ class LLDMapFileParser:  # pylint: disable=too-few-public-methods
                 # assignment or other statement between sections.
                 commit()
                 trailing = 0
-                section = (field if _LLD_SECTION_NAME_RE.match(field)
-                           else None)
+                section = ((field, int(match.group(1), 16))
+                           if _LLD_SECTION_NAME_RE.match(field) else None)
                 continue
             if input_depth is None or depth < input_depth:
                 input_depth = depth

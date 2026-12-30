@@ -42,6 +42,9 @@ from .symtab import symtab_symbols
 
 logger = logging.getLogger(__name__)
 
+# Linker scripts can repeat an output section name at different VMAs.
+SectionPadding = Dict[Tuple[str, int], int]
+
 # Every GNU LD map has this heading; a map with neither it nor an LLD or
 # IAR marker is in a format this module cannot read.
 _GNU_LD_MAP_MARKER = 'Linker script and memory map'
@@ -52,8 +55,8 @@ _MIN_ELF_ALIGNMENT = 16
 
 
 def map_alignment_padding(content: str, fmt: str
-                          ) -> Optional[Dict[str, int]]:
-    """Return section name -> alignment padding read from a map file.
+                          ) -> Optional[SectionPadding]:
+    """Return (section name, VMA) -> alignment padding read from a map file.
 
     Args:
         content: Full text of the map file.
@@ -76,10 +79,10 @@ def map_alignment_padding(content: str, fmt: str
 
 
 def detect_alignment_padding(elffile,
-                             map_padding: Optional[Dict[str, int]] = None,
+                             map_padding: Optional[SectionPadding] = None,
                              toolchain: Optional[str] = None,
-                             map_given: bool = False) -> Dict[str, int]:
-    """Return section name -> alignment padding bytes.
+                             map_given: bool = False) -> SectionPadding:
+    """Return (section name, VMA) -> alignment padding bytes.
 
     Uses the padding read from the map file when there is one (see
     :func:`map_alignment_padding`). An IAR toolchain means there is no
@@ -107,14 +110,14 @@ def detect_alignment_padding(elffile,
     return estimate_alignment_padding(elffile)
 
 
-def _iar_padding() -> Dict[str, int]:
+def _iar_padding() -> SectionPadding:
     """IAR places no ALIGN padding inside sections; see the module doc."""
     logger.info("--exclude-alignment: IAR links have no in-section "
                 "alignment padding; nothing to exclude")
     return {}
 
 
-def estimate_alignment_padding(elffile) -> Dict[str, int]:
+def estimate_alignment_padding(elffile) -> SectionPadding:
     """Estimate per-section trailing alignment padding from the ELF alone.
 
     For each allocated section with content markers, the gap between the
@@ -141,7 +144,7 @@ def estimate_alignment_padding(elffile) -> Dict[str, int]:
         elffile: Open pyelftools ``ELFFile``.
 
     Returns:
-        Section name -> estimated padding bytes, for sections with any.
+        (Section name, VMA) -> estimated padding bytes, for sections with any.
     """
     symbols = symtab_symbols(elffile)
     if symbols is None:
@@ -160,13 +163,13 @@ def estimate_alignment_padding(elffile) -> Dict[str, int]:
             value &= ~1
         by_section.setdefault(index, []).append((value, symbol['st_size']))
 
-    padding: Dict[str, int] = {}
+    padding: SectionPadding = {}
     for index, section in enumerate(elffile.iter_sections()):
         if not section.name or not section['sh_flags'] & SHF_ALLOC:
             continue
         pad = _section_padding(section, by_section.get(index, ()))
         if pad:
-            padding[section.name] = pad
+            padding[section.name, section['sh_addr']] = pad
     return padding
 
 
@@ -209,27 +212,28 @@ def _trailing_fill(section, gap: int) -> int:
     return len(tail) - len(tail.rstrip(bytes([tail[-1]])))
 
 
-def exclude_padding(sections, padding: Dict[str, int]):
+def exclude_padding(sections, padding: SectionPadding):
     """Return ``sections`` with each one's padding taken off its size.
 
     Args:
         sections: List of :class:`MemorySection`.
-        padding: Section name -> padding bytes.
+        padding: (Section name, VMA) -> padding bytes.
 
     Returns:
-        (sections, excluded) where ``excluded`` maps each section that
-        shrank to the bytes removed.
+        (sections, excluded) where ``excluded`` totals bytes removed by
+        section name for the log.
     """
     result = []
     excluded: Dict[str, int] = {}
-    unknown = set(padding) - {section.name for section in sections}
+    unknown = set(padding) - {(s.name, s.address) for s in sections}
     if unknown:
         logger.debug("--exclude-alignment: padding for sections not in the "
-                     "report ignored: %s", ", ".join(sorted(unknown)))
+                     "report ignored: %s", ", ".join(
+                         f"{name}@{addr:#x}" for name, addr in sorted(unknown)))
     for section in sections:
-        pad = min(padding.get(section.name, 0), section.size)
+        pad = min(padding.get((section.name, section.address), 0), section.size)
         if pad > 0:
-            excluded[section.name] = pad
+            excluded[section.name] = excluded.get(section.name, 0) + pad
             section = replace(section, size=section.size - pad)
         result.append(section)
     return result, excluded

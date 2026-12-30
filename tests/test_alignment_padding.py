@@ -29,6 +29,7 @@ from membrowse.analysis.lldmap_parser import LLDMapFileParser
 from membrowse.analysis.mapfile import MapFileResolver
 from membrowse.commands.onboard import add_onboard_parser
 from membrowse.commands.report import add_report_parser, generate_report
+from membrowse.core.analyzer import ELFAnalyzer
 from membrowse.core.models import MemorySection
 
 FIXTURE_DIR = os.path.join(os.path.dirname(__file__), 'fixtures', 'alignment')
@@ -38,21 +39,25 @@ LD = os.path.join(FIXTURE_DIR, 'fw.ld')
 LLD_ELF = os.path.join(FIXTURE_DIR, 'fw-lld.elf')
 LLD_MAP = os.path.join(FIXTURE_DIR, 'fw-lld.map')
 
+KERNEL = ('.kernel', 0x08000000)
+FLASH = ('.flash', 0x08002600)
+DATA = ('.data', 0x20000000)
+
 # Fill below each ALIGN line in fw.map.
 MAP_PADDING = {
-    '.kernel': 0x1edd,
-    '.reserved': 0x1fc,
-    '.flash': 0x19b,
-    '.data': 0x1f0,
+    KERNEL: 0x1edd,
+    ('.reserved', 0x08002000): 0x1fc,
+    FLASH: 0x19b,
+    DATA: 0x1f0,
 }
 
 
 # Size of each ALIGN row in fw-lld.map (clang's code differs from gcc's).
 LLD_MAP_PADDING = {
-    '.kernel': 0x1edd,
-    '.reserved': 0x1ec,
-    '.flash': 0x171,
-    '.data': 0x1f0,
+    KERNEL: 0x1edd,
+    ('.reserved', 0x08002010): 0x1ec,
+    FLASH: 0x171,
+    DATA: 0x1f0,
 }
 
 
@@ -92,7 +97,7 @@ class TestMapAlignmentFill(unittest.TestCase):
             " *fill*         0x08000018      0x1e8 \n"
         )
         self.assertEqual(MapFileParser.alignment_fill(content),
-                         {'.text': 0x1e8})
+                         {('.text', 0x08000000): 0x1e8})
 
     def test_wrapped_header_and_fill_pattern(self):
         """A long output section name wraps; a fill pattern may follow."""
@@ -104,7 +109,7 @@ class TestMapAlignmentFill(unittest.TestCase):
             " *fill*         0x08000010      0x1f0 ffffffff\n"
         )
         self.assertEqual(MapFileParser.alignment_fill(content),
-                         {'.a_very_long_output_section_name': 0x1f0})
+                         {('.a_very_long_output_section_name', 0x08000000): 0x1f0})
 
     def test_fill_is_attributed_to_its_own_section(self):
         """An ALIGN at the end of one section is not carried into the next."""
@@ -132,7 +137,7 @@ class TestMapAlignmentFill(unittest.TestCase):
             "                0x08000800                . = ALIGN (0x4)\n"
         )
         self.assertEqual(MapFileParser.alignment_fill(content),
-                         {'.text': 0x1f0})
+                         {('.text', 0x08000000): 0x1f0})
 
     def test_align_before_data_statement_is_not_padding(self):
         """A LONG (or a wrapped input section) after an ALIGN keeps it."""
@@ -191,7 +196,7 @@ class TestLldMapAlignmentFill(unittest.TestCase):
             "20000200 20000200      800     1         . = . + 0x800\n"
         )
         self.assertEqual(LLDMapFileParser.alignment_fill(content),
-                         {'.text': 0x1f0})
+                         {('.text', 0x08000000): 0x1f0})
 
     def test_non_header_row_ends_section(self):
         """A row at section depth that is not a header is not a section
@@ -213,17 +218,34 @@ class TestElfEstimate(unittest.TestCase):
         with open(ELF, 'rb') as f:
             return estimate_alignment_padding(ELFFile(f))
 
+    def test_same_name_different_padding(self):
+        """Two sections with the same name retain their own ELF estimates."""
+        with open(ELF, 'rb') as f:
+            elf = ELFFile(f)
+            sections = list(elf.iter_sections())
+            for section in sections:
+                if section.name == '.data':
+                    section.name = '.kernel'
+            with mock.patch.object(elf, 'iter_sections', return_value=sections):
+                padding = estimate_alignment_padding(elf)
+        result, excluded = exclude_padding([
+            MemorySection('.kernel', 0x08000000, 0x2000, 'code'),
+            MemorySection('.kernel', 0x20000000, 0x200, 'data'),
+        ], padding)
+        self.assertEqual([s.size for s in result], [0x123, 0x10])
+        self.assertEqual(excluded, {'.kernel': 0x1edd + 0x1f0})
+
     def test_fixture(self):
         """Labelled image, code and data are found; reservations are not."""
         padding = self._estimate()
-        self.assertEqual(padding['.kernel'], MAP_PADDING['.kernel'])
-        self.assertEqual(padding['.data'], MAP_PADDING['.data'])
+        self.assertEqual(padding[KERNEL], MAP_PADDING[KERNEL])
+        self.assertEqual(padding[DATA], MAP_PADDING[DATA])
         # The last string literal's NUL terminator looks like zero fill.
-        self.assertEqual(padding['.flash'], MAP_PADDING['.flash'] + 1)
+        self.assertEqual(padding[FLASH], MAP_PADDING[FLASH] + 1)
         # No label marks where .reserved's content ends, and .stack is a
         # NOBITS reservation: neither may be taken for padding.
-        self.assertNotIn('.reserved', padding)
-        self.assertNotIn('.stack', padding)
+        self.assertNotIn(('.reserved', 0x08002000), padding)
+        self.assertNotIn(('.stack', 0x20000200), padding)
 
 
 class TestNobitsEstimate(unittest.TestCase):
@@ -269,13 +291,19 @@ class TestDetect(unittest.TestCase):
             self.assertEqual(self._detect(MAP), MAP_PADDING)
         logger.warning.assert_not_called()
 
+    def test_analyzer_totals_by_name(self):
+        """The public analyzer still returns one total per section name."""
+        analyzer = ELFAnalyzer(ELF, map_file_path=MAP, exclude_alignment=True)
+        self.assertEqual(analyzer.get_alignment_padding(),
+                         {name: size for (name, _), size in MAP_PADDING.items()})
+
     def test_no_map_falls_back_with_warning(self):
         """Without a map, the ELF estimate is used and a warning logged."""
         with self.assertLogs('membrowse.analysis.alignment',
                              'WARNING') as logs:
             padding = self._detect(None)
         self.assertIn('no map file given', logs.output[0])
-        self.assertEqual(padding['.kernel'], MAP_PADDING['.kernel'])
+        self.assertEqual(padding[KERNEL], MAP_PADDING[KERNEL])
 
     def test_unrecognized_map_falls_back(self):
         """A map in another format (armlink, TI, SEGGER) or an empty one
@@ -289,7 +317,7 @@ class TestDetect(unittest.TestCase):
             finally:
                 os.unlink(path)
             self.assertIn('map file format not recognized', logs.output[0])
-            self.assertIn('.data', padding)
+            self.assertIn(DATA, padding)
 
     def test_lld_map_is_exact(self):
         """An LLD map gives the exact fill, without a warning."""
@@ -324,6 +352,29 @@ class TestDetect(unittest.TestCase):
 class TestExcludePadding(unittest.TestCase):
     """exclude_padding shrinks sections, keeping their addresses."""
 
+    def test_same_name_different_addresses(self):
+        """Only the second .flash has padding, even with a distinct LMA."""
+        sections = [MemorySection('.flash', 0, 1012, 'code'),
+                    MemorySection('.flash', 0x3f4, 12, 'rodata')]
+        gnu = (
+            ".flash          0x0      0x3f4\n"
+            ".flash\n"
+            "                0x3f4    0xc load address 0x080003f4\n"
+            "                0x400        . = ALIGN (0x200)\n"
+            " *fill*         0x3f5    0xb\n"
+        )
+        lld = (
+            "       0  8000000      3f4     4 .flash\n"
+            "     3f4  80003f4        c     1 .flash\n"
+            "     3f5  80003f5        b     1         . = ALIGN ( 0x200 )\n"
+        )
+        for parser, content in ((MapFileParser, gnu), (LLDMapFileParser, lld)):
+            with self.subTest(parser=parser):
+                result, excluded = exclude_padding(
+                    sections, parser.alignment_fill(content))
+                self.assertEqual([s.size for s in result], [1012, 1])
+                self.assertEqual(excluded, {'.flash': 11})
+
     def test_shrinks_and_clamps(self):
         """Padding comes off the size; it never exceeds the section."""
         sections = [
@@ -335,7 +386,7 @@ class TestExcludePadding(unittest.TestCase):
                           type='data'),
         ]
         result, excluded = exclude_padding(
-            sections, {'.flash': 0x1f0, '.tiny': 0x100})
+            sections, {('.flash', 0x1000): 0x1f0, ('.tiny', 0x2000): 0x100})
         by_name = {s.name: s for s in result}
         self.assertEqual(by_name['.flash'].size, 0x10)
         self.assertEqual(by_name['.flash'].address, 0x1000)
@@ -368,7 +419,7 @@ class TestReport(unittest.TestCase):
         flash_padding = sum(MAP_PADDING.values())  # .data counts in both
         self.assertEqual(self._used(report), {
             'FLASH': 0x2a00 - flash_padding,
-            'RAM': 0xa00 - MAP_PADDING['.data'],
+            'RAM': 0xa00 - MAP_PADDING[DATA],
         })
         flash = {s['name']: s for s in
                  report['memory_layout']['FLASH']['sections']}
@@ -385,7 +436,7 @@ class TestReport(unittest.TestCase):
             sum(LLD_MAP_PADDING.values()))
         self.assertEqual(
             self._used(plain)['RAM'] - self._used(excluded)['RAM'],
-            LLD_MAP_PADDING['.data'])
+            LLD_MAP_PADDING[DATA])
 
     def test_default_regions(self):
         """Without linker scripts, the default regions exclude it too."""

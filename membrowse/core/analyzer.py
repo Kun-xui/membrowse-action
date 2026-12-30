@@ -22,7 +22,7 @@ from ..analysis.symbols import SymbolExtractor
 from ..analysis.symtab import symtab_symbols
 from ..analysis.sections import SectionAnalyzer
 from ..analysis.mapfile import MapFileResolver, OutputSectionFilter
-from ..analysis.alignment import detect_alignment_padding
+from ..analysis.alignment import SectionPadding, detect_alignment_padding
 from ..analysis.relocatable import is_relocatable, lay_out_sections
 from ..linker.elf_info import ELFParser, Architecture
 
@@ -239,7 +239,14 @@ class ELFAnalyzer:  # pylint: disable=too-many-instance-attributes
         return self._section_analyzer.analyze_sections()
 
     def get_alignment_padding(self) -> Dict[str, int]:
-        """Return section name -> bytes of explicit ``ALIGN`` padding.
+        """Return total bytes of explicit ``ALIGN`` padding by section name."""
+        totals: Dict[str, int] = {}
+        for (name, _), size in self.get_section_alignment_padding().items():
+            totals[name] = totals.get(name, 0) + size
+        return totals
+
+    def get_section_alignment_padding(self) -> SectionPadding:
+        """Return padding by section name and virtual address.
 
         Exact from a GNU LD or LLD map file, none for IAR, estimated from
         the ELF symbols (with a warning) otherwise. The map file's padding

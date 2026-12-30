@@ -12,7 +12,7 @@ from typing import Dict, Any, List, Optional
 from .models import MemoryRegion, MemoryReport
 from .analyzer import ELFAnalyzer
 from ..analysis.mapper import MemoryMapper
-from ..analysis.alignment import exclude_padding
+from ..analysis.alignment import SectionPadding, exclude_padding
 from ..analysis.esp_partition import (
     EspPartitionError, Partition, apply_app_partition)
 from .exceptions import ELFAnalysisError
@@ -118,7 +118,7 @@ class ReportGenerator:  # pylint: disable=too-few-public-methods,too-many-instan
         self.exclude_alignment = exclude_alignment
         self.app_partition = app_partition
         self.with_source_paths = with_source_paths
-        self._alignment_padding: Optional[Dict[str, int]] = None
+        self._alignment_padding: Optional[SectionPadding] = None
 
     def generate_report(self) -> MemoryReport:  # pylint: disable=too-many-locals
         """Generate comprehensive memory report.
@@ -300,7 +300,7 @@ class ReportGenerator:  # pylint: disable=too-few-public-methods,too-many-instan
         """
         first = self._alignment_padding is None
         if first:
-            self._alignment_padding = self.elf_analyzer.get_alignment_padding()
+            self._alignment_padding = self.elf_analyzer.get_section_alignment_padding()
         sections, excluded = exclude_padding(sections, self._alignment_padding)
         if not first:
             return sections
